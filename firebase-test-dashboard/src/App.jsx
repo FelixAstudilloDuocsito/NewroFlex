@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { firestore, missingConfig } from "./firebase.js";
 import { fetchSessions, fetchSessionRounds, SCENES } from "./firestore.js";
+import { predictCognitivePerformance } from "./mlEngine.js";
+import {
+  buildLlmContext,
+  deterministicLlmSummary,
+  requestLlmSummary,
+} from "./llmPrompt.js";
+import { SYNTHETIC_TEST_SESSIONS } from "./syntheticSessions.js";
 
 function errorMessage(error) {
   const code = error?.code || "";
@@ -534,6 +541,11 @@ export default function App() {
   const [tagColorDraft, setTagColorDraft] = useState("#a99cf2");
   const [tagError, setTagError] = useState("");
   const [showMissing, setShowMissing] = useState(false);
+  const [includeSynthetic, setIncludeSynthetic] = useState(true);
+  const [llmEndpoint, setLlmEndpoint] = useState("http://localhost:11434/api/chat");
+  const [llmModel, setLlmModel] = useState("qwen3:8b");
+  const [llmState, setLlmState] = useState({ loading: false, result: null, error: "" });
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
 
   const refreshSessions = useCallback(async () => {
     if (!firestore) return;
@@ -559,12 +571,30 @@ export default function App() {
     refreshSessions();
   }, [refreshSessions]);
 
+  const allSessions = useMemo(() => {
+    if (!includeSynthetic) return sessions;
+    const syn = SYNTHETIC_TEST_SESSIONS.map((item) => item.session);
+    return [...syn, ...sessions];
+  }, [includeSynthetic, sessions]);
+
   useEffect(() => {
     setTagEditorOpen(false);
     setTagError("");
+    setLlmState({ loading: false, result: null, error: "" });
+    setCopiedPrompt(false);
   }, [selectedId]);
 
   useEffect(() => {
+    const syntheticMatch = SYNTHETIC_TEST_SESSIONS.find(
+      (item) => item.session.id === selectedId,
+    );
+    if (syntheticMatch) {
+      setSessionData(syntheticMatch.sessionData);
+      setLoadingDetails(false);
+      setDetailError("");
+      return undefined;
+    }
+
     if (!selectedId || !firestore) {
       setSessionData(null);
       return undefined;
@@ -591,12 +621,13 @@ export default function App() {
 
   const filteredSessions = useMemo(() => {
     const term = search.trim().toLocaleLowerCase("es-CL");
-    if (!term) return sessions;
-    return sessions.filter((session) => {
+    if (!term) return allSessions;
+    return allSessions.filter((session) => {
       const tag = sessionTags[session.id];
       const values = [
         session.session_code,
         session.id.startsWith("s-test-") ? "prueba anterior" : "sesión anterior",
+        session.isSyntheticTest ? "sintética ml prueba" : "",
         tag?.name,
         sessionDateLabel(session, Boolean(cutoffValue)),
         session.id.startsWith("s-test-") ? "prueba" : "",
@@ -605,12 +636,12 @@ export default function App() {
         value?.toLocaleLowerCase("es-CL").includes(term),
       );
     });
-  }, [sessions, search, sessionTags, cutoffValue]);
+  }, [allSessions, search, sessionTags, cutoffValue]);
 
   const legacySessionLabels = useMemo(() => {
     let historicalIndex = 0;
     return new Map(
-      sessions
+      allSessions
         .filter((session) => !session.session_code)
         .map((session) => {
           historicalIndex++;
@@ -673,7 +704,7 @@ export default function App() {
       });
   }, [filteredSessions, cutoffValue]);
 
-  const selectedSession = sessions.find((session) => session.id === selectedId);
+  const selectedSession = allSessions.find((session) => session.id === selectedId);
   const selectedDisplayCode = selectedSession?.session_code ||
     legacySessionLabels.get(selectedId) ||
     "Sesión";
@@ -714,7 +745,92 @@ export default function App() {
       total + metricsForRound(round, round.scenario_id || "").filter(([, , missing]) => missing).length,
     0,
   );
-  const isTestSession = selectedSession?.id.startsWith("s-test-") || false;
+  const isTestSession = selectedSession?.id.startsWith("s-test-") || selectedSession?.isSyntheticTest || false;
+
+  const mlAnalysis = useMemo(() => {
+    if (!sessionData) return null;
+    return predictCognitivePerformance(scenes, sessionData.legacyRounds || []);
+  }, [sessionData, scenes]);
+
+  const llmPrompt = useMemo(
+    () => buildLlmContext(selectedDisplayCode, mlAnalysis),
+    [selectedDisplayCode, mlAnalysis],
+  );
+
+  const fallbackSummary = useMemo(
+    () => deterministicLlmSummary(selectedDisplayCode, mlAnalysis),
+    [selectedDisplayCode, mlAnalysis],
+  );
+
+  function exportSessionJson() {
+    if (!selectedSession || !mlAnalysis) return;
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      sessionCode: selectedDisplayCode,
+      sessionId: selectedSession.id,
+      contractVersion: "scenes-v1",
+      rounds: mlAnalysis.normalizedRounds,
+      mlAnalysis: {
+        modelVersion: mlAnalysis.modelVersion,
+        riskClass: mlAnalysis.riskClass,
+        riskLabel: mlAnalysis.riskLabel,
+        estimatedScore0to100: mlAnalysis.estimatedScore0to100,
+        probabilities: mlAnalysis.probabilities,
+        dataCompleteness: mlAnalysis.dataCompleteness,
+        topFactors: mlAnalysis.topFactors,
+        features: mlAnalysis.features,
+        disclaimer: mlAnalysis.disclaimer,
+      },
+      llmPrompt,
+      llmSummary: llmState.result?.summary || fallbackSummary,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${selectedDisplayCode.replace(/[^a-zA-Z0-9_-]/g, "_")}_reporte_ml.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function handlePrintReport() {
+    window.print();
+  }
+
+  async function handleAskLlm() {
+    if (!mlAnalysis) return;
+    setLlmState({ loading: true, result: null, error: "" });
+    try {
+      const res = await requestLlmSummary(
+        selectedDisplayCode,
+        mlAnalysis,
+        llmEndpoint,
+        llmModel,
+      );
+      setLlmState({ loading: false, result: res, error: "" });
+    } catch (error) {
+      setLlmState({
+        loading: false,
+        result: null,
+        error: `${error.message} Se muestra el resumen estructurado local.`,
+      });
+    }
+  }
+
+  async function handleCopyPrompt() {
+    if (!llmPrompt) return;
+    try {
+      await navigator.clipboard.writeText(
+        `SYSTEM:\n${llmPrompt.system}\n\nUSER:\n${llmPrompt.user}`,
+      );
+      setCopiedPrompt(true);
+      setTimeout(() => setCopiedPrompt(false), 2000);
+    } catch {
+      setCopiedPrompt(false);
+    }
+  }
 
   function persistSessionTags(nextTags) {
     try {
@@ -849,8 +965,17 @@ export default function App() {
             {cutoffError && <p className="error-banner cutoff-error">{cutoffError}</p>}
           </div>
           <p className="list-hint">
-            {filteredSessions.length} de {sessions.length} sesiones · {cutoffValue ? "separadas por corte" : "agrupadas por fecha"}
+            {filteredSessions.length} de {allSessions.length} sesiones · {cutoffValue ? "separadas por corte" : "agrupadas por fecha"}
           </p>
+          <div className="synthetic-toggle-row">
+            <button
+              className="quiet-button synthetic-toggle-btn"
+              onClick={() => setIncludeSynthetic((prev) => !prev)}
+              type="button"
+            >
+              {includeSynthetic ? "Ocultar pruebas sintéticas ML" : "+ Cargar pruebas sintéticas ML"}
+            </button>
+          </div>
           {sessionError && <p className="error-banner compact">{sessionError}</p>}
           <div className="session-list">
             {sessionGroups.map((group) => (
@@ -918,12 +1043,28 @@ export default function App() {
                   )}
                 </div>
                 <div className="detail-actions">
+                  <button
+                    className="quiet-button"
+                    disabled={!mlAnalysis}
+                    onClick={handlePrintReport}
+                    type="button"
+                  >
+                    Imprimir reporte
+                  </button>
+                  <button
+                    className="quiet-button"
+                    disabled={!mlAnalysis}
+                    onClick={exportSessionJson}
+                    type="button"
+                  >
+                    Exportar JSON
+                  </button>
                   <button className="quiet-button" onClick={openTagEditor} type="button">
                     {selectedTag ? "Editar tag" : "Añadir tag"}
                   </button>
                   <button
                     className="primary-button"
-                    disabled={loadingDetails}
+                    disabled={loadingDetails || selectedSession?.isSyntheticTest}
                     onClick={() => setDetailRefreshKey((key) => key + 1)}
                     type="button"
                   >
@@ -973,6 +1114,113 @@ export default function App() {
                 <div><strong>{completedDifficulties}/{totalDifficulties}</strong><span>Dificultades completadas</span></div>
                 <small>Agrupación por sesión, escena y dificultad</small>
               </div>
+              {mlAnalysis && (
+                <section className={`ml-panel risk-${mlAnalysis.riskKey}`}>
+                  <div className="ml-panel-header">
+                    <div>
+                      <p className="eyebrow">MODELO ML CONGELADO ({mlAnalysis.modelVersion})</p>
+                      <h3>Estimación de Rendimiento Cognitivo</h3>
+                    </div>
+                    <div className="ml-score-box">
+                      <span className="ml-score-value">{mlAnalysis.estimatedScore0to100}</span>
+                      <span className="ml-score-max">/ 100</span>
+                    </div>
+                  </div>
+                  <div className="ml-status-row">
+                    <span className={`ml-badge risk-${mlAnalysis.riskKey}`}>
+                      {mlAnalysis.riskLabel}
+                    </span>
+                    <span className="ml-coverage">
+                      Cobertura de escenas: {mlAnalysis.dataCompleteness.scenes_present.length}/3
+                    </span>
+                  </div>
+                  <div className="ml-probs">
+                    <div>
+                      <span>Rendimiento esperado</span>
+                      <strong>{(mlAnalysis.probabilities.expected * 100).toFixed(1)}%</strong>
+                    </div>
+                    <div>
+                      <span>Deterioro leve</span>
+                      <strong>{(mlAnalysis.probabilities.mild * 100).toFixed(1)}%</strong>
+                    </div>
+                    <div>
+                      <span>Deterioro significativo</span>
+                      <strong>{(mlAnalysis.probabilities.significant * 100).toFixed(1)}%</strong>
+                    </div>
+                  </div>
+                  <div className="ml-factors">
+                    <h4>Métricas más influyentes en la estimación</h4>
+                    <ul>
+                      {mlAnalysis.topFactors.map((factor) => (
+                        <li key={factor.feature}>
+                          <span>{factor.label}</span>
+                          <strong>
+                            {factor.imputed ? "Imputado (sin dato)" : factor.value}
+                            <em className={`factor-dir dir-${factor.direction}`}>
+                              {factor.direction}
+                            </em>
+                          </strong>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                  <p className="ml-disclaimer">{mlAnalysis.disclaimer}</p>
+                </section>
+              )}
+              {mlAnalysis && llmPrompt && (
+                <section className="llm-panel">
+                  <div className="llm-panel-header">
+                    <div>
+                      <p className="eyebrow">INTEGRACIÓN LLM + MACHINE LEARNING</p>
+                      <h3>Resumen e Interpretación Asistida</h3>
+                    </div>
+                    <div className="llm-controls">
+                      <input
+                        aria-label="Endpoint LLM"
+                        className="llm-input"
+                        value={llmEndpoint}
+                        onChange={(e) => setLlmEndpoint(e.target.value)}
+                        title="Endpoint Ollama o compatible"
+                      />
+                      <input
+                        aria-label="Modelo LLM"
+                        className="llm-input small"
+                        value={llmModel}
+                        onChange={(e) => setLlmModel(e.target.value)}
+                        title="Nombre del modelo LLM"
+                      />
+                      <button
+                        className="primary-button"
+                        disabled={llmState.loading}
+                        onClick={handleAskLlm}
+                        type="button"
+                      >
+                        {llmState.loading ? "Consultando..." : "Consultar LLM"}
+                      </button>
+                      <button
+                        className="quiet-button"
+                        onClick={handleCopyPrompt}
+                        type="button"
+                      >
+                        {copiedPrompt ? "Copiado ✓" : "Copiar prompt"}
+                      </button>
+                    </div>
+                  </div>
+                  {llmState.error && <p className="error-banner compact">{llmState.error}</p>}
+                  <div className="llm-summary-box">
+                    <span className="llm-source-tag">
+                      {llmState.result?.source === "llm"
+                        ? `Generado por LLM (${llmState.result.model})`
+                        : "Vista previa estructurada (ML + Métricas)"}
+                    </span>
+                    <p>{llmState.result?.summary || fallbackSummary}</p>
+                  </div>
+                  <details className="llm-prompt-details">
+                    <summary>Ver datos y prompt preparados para el LLM</summary>
+                    <pre>{llmPrompt.user}</pre>
+                  </details>
+                </section>
+              )}
               <div className="metric-visibility">
                 <p>Los datos vacíos se ocultan para facilitar la lectura.</p>
                 <button

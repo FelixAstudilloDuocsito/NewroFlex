@@ -88,7 +88,7 @@ namespace NeuroFlexVR
 
         private void Enqueue(PatientResult result)
         {
-            if (result == null) return;
+            if (result == null || !NeuroFlexSession.ShouldPersistData) return;
             try
             {
                 Directory.CreateDirectory(QueueDirectory);
@@ -142,16 +142,7 @@ namespace NeuroFlexVR
                 return;
             }
 
-            // Asegurar autenticación Cognito antes de transmitir a API Gateway
-            AwsAuthService.Instance.EnsureAuthenticated((authSuccess, authMsg) =>
-            {
-                if (!authSuccess)
-                {
-                    Debug.LogWarning("[NeuroFlex AWS] Esperando autenticación para enviar métricas: " + authMsg);
-                    return;
-                }
-                StartCoroutine(SendNext());
-            });
+            StartCoroutine(SendNext());
         }
 
         private IEnumerator SendNext()
@@ -178,7 +169,11 @@ namespace NeuroFlexVR
                 request.uploadHandler = new UploadHandlerRaw(bytes);
                 request.downloadHandler = new DownloadHandlerBuffer();
                 request.SetRequestHeader("Content-Type", "application/json");
-                request.SetRequestHeader("Authorization", "Bearer " + AwsAuthService.Instance.AccessToken);
+                if (!string.IsNullOrEmpty(NeuroFlexSession.SessionToken))
+                {
+                    request.SetRequestHeader("Authorization", "Bearer " + NeuroFlexSession.SessionToken);
+                    request.SetRequestHeader("X-Session-Token", NeuroFlexSession.SessionToken);
+                }
 
                 yield return request.SendWebRequest();
 
@@ -259,6 +254,11 @@ namespace NeuroFlexVR
                 ["rounds"] = new JArray { roundItem },
                 ["metricas"] = metrics
             };
+
+            if (!string.IsNullOrEmpty(NeuroFlexSession.LinkedAccountId))
+            {
+                payload["linked_account_id"] = NeuroFlexSession.LinkedAccountId;
+            }
 
             return payload.ToString(Formatting.None);
         }

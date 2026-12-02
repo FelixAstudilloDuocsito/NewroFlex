@@ -1,0 +1,20 @@
+{
+  "package": "neuroflex-ml-cognitivo",
+  "version": "1.1.0",
+  "frozenAt": "2026-12-02T03:51:46.323573+00:00",
+  "modelType": "scikit-learn Pipeline (SimpleImputer + StandardScaler + LogisticRegression)",
+  "files": {
+    "modelo_cognitivo.joblib": {
+      "sha256": "8fc6884a9a7ebe656a33cd38b7759428b0a8c74f482d507c00aecc5fc6fa5d47",
+      "sizeBytes": 3553
+    },
+    "modelo_cognitivo_web.json": {
+      "sha256": "05811d359e05464dc5aa1aa8969ed9462f7bbfad68557f3caf804d7b2da33d0a",
+      "sizeBytes": 9127
+    },
+    "evaluation_report.json": {
+      "sha256": "842bcd476b8aa379d41787295dcf3b9a583b0e7dece122091329fa610387d802",
+      "sizeBytes": 1827
+    }
+  }
+}

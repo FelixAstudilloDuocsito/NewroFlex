@@ -1,0 +1,82 @@
+{
+  "dataset": {
+    "total_sessions": 1500,
+    "train_sessions": 1200,
+    "test_sessions": 300,
+    "class_distribution": {
+      "Rendimiento Esperado": 500,
+      "Deterioro Cognitivo Leve": 500,
+      "Posible Deterioro Significativo": 500
+    }
+  },
+  "cross_validation": {
+    "logistic_regression": {
+      "cv_f1_macro_mean": 0.9424,
+      "cv_f1_macro_std": 0.0112
+    },
+    "random_forest": {
+      "cv_f1_macro_mean": 0.9418,
+      "cv_f1_macro_std": 0.0168
+    },
+    "gradient_boosting": {
+      "cv_f1_macro_mean": 0.9399,
+      "cv_f1_macro_std": 0.0084
+    }
+  },
+  "selected_model": "logistic_regression",
+  "test_metrics": {
+    "accuracy": 0.95,
+    "f1_macro": 0.95,
+    "roc_auc_ovr": 0.9944,
+    "confusion_matrix": [
+      [
+        98,
+        2,
+        0
+      ],
+      [
+        3,
+        93,
+        4
+      ],
+      [
+        0,
+        6,
+        94
+      ]
+    ],
+    "classification_report": {
+      "Rendimiento Esperado": {
+        "precision": 0.9702970297029703,
+        "recall": 0.98,
+        "f1-score": 0.9751243781094527,
+        "support": 100.0
+      },
+      "Deterioro Cognitivo Leve": {
+        "precision": 0.9207920792079208,
+        "recall": 0.93,
+        "f1-score": 0.9253731343283582,
+        "support": 100.0
+      },
+      "Posible Deterioro Significativo": {
+        "precision": 0.9591836734693877,
+        "recall": 0.94,
+        "f1-score": 0.9494949494949495,
+        "support": 100.0
+      },
+      "accuracy": 0.95,
+      "macro avg": {
+        "precision": 0.9500909274600929,
+        "recall": 0.9500000000000001,
+        "f1-score": 0.9499974873109202,
+        "support": 300.0
+      },
+      "weighted avg": {
+        "precision": 0.9500909274600928,
+        "recall": 0.95,
+        "f1-score": 0.94999748731092,
+        "support": 300.0
+      }
+    }
+  }
+}

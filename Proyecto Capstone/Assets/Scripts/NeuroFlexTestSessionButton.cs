@@ -59,28 +59,15 @@ namespace NeuroFlexVR
                 testSessionCode = null;
                 foreach (PatientResult result in results) expectedUploads.Add(result.id);
                 awaitingUploads = true;
-                FirebaseTelemetryUploader.UploadCompleted += OnUploadCompleted;
-                FirebaseTelemetryUploader.SessionCodeAssigned += OnSessionCodeAssigned;
-                FirebaseTelemetryUploader.InitializationFailed += OnInitializationFailed;
+                AwsTelemetryUploader.UploadCompleted += OnUploadCompleted;
 
+                NeuroFlexSession.LinkSession(testSessionId, "test-dashboard");
                 foreach (PatientResult result in results)
                     if (!PatientSession.Save(result))
                         throw new InvalidOperationException("No se pudo guardar localmente la ronda " + result.id + ".");
 
                 Debug.Log("[NeuroFlex] Sesión de prueba creada con " + results.Count + " rondas.");
-                if (!FirebaseTelemetryUploader.IsAvailable)
-                {
-                    FinishWithError("El cargador de Firebase no está activo. Las rondas quedaron guardadas localmente.");
-                    return;
-                }
-
-                if (!string.IsNullOrEmpty(FirebaseTelemetryUploader.InitializationError))
-                {
-                    FinishWithError("Firebase no está disponible. Las rondas quedaron guardadas localmente.");
-                    return;
-                }
-
-                SetStatus("Enviando " + results.Count + " rondas a Firebase...");
+                SetStatus("Enviando " + results.Count + " rondas a AWS...");
             }
             catch (Exception exception)
             {
@@ -99,7 +86,7 @@ namespace NeuroFlexVR
 
             if (expectedUploads.Count > 0)
             {
-                SetStatus("Firebase confirmó " + successfulUploads + "/" +
+                SetStatus("AWS confirmó " + successfulUploads + "/" +
                     (successfulUploads + expectedUploads.Count + uploadErrors.Count) + " rondas...");
                 return;
             }
@@ -110,32 +97,20 @@ namespace NeuroFlexVR
                 string sessionLabel = string.IsNullOrEmpty(testSessionCode)
                     ? "sesión de prueba"
                     : testSessionCode;
-                SetStatus("Firebase confirmó las " + total + " métricas de " + sessionLabel + ".");
-                Debug.Log("[NeuroFlex] Firebase confirmó las " + total +
+                SetStatus("AWS confirmó las " + total + " métricas de " + sessionLabel + ".");
+                Debug.Log("[NeuroFlex] AWS confirmó las " + total +
                     " métricas de " + sessionLabel + ".");
             }
             else
             {
-                SetStatus("Firebase guardó " + successfulUploads + "/" + total +
+                SetStatus("AWS guardó " + successfulUploads + "/" + total +
                     " rondas. Revisa la consola para ver el error.");
-                Debug.LogError("[NeuroFlex] Firebase no guardó " + uploadErrors.Count +
+                Debug.LogError("[NeuroFlex] AWS no guardó " + uploadErrors.Count +
                     " ronda(s) de prueba. Último error: " + uploadErrors[uploadErrors.Count - 1]);
             }
 
             StopWatchingUploads();
             button.interactable = true;
-        }
-
-        private void OnInitializationFailed(string error)
-        {
-            if (!awaitingUploads) return;
-            FinishWithError("Firebase no está disponible. Las rondas quedaron guardadas localmente.");
-            Debug.LogError("[NeuroFlex] No se pudieron subir las métricas de prueba: " + error);
-        }
-
-        private void OnSessionCodeAssigned(string sessionId, string sessionCode)
-        {
-            if (sessionId == testSessionId) testSessionCode = sessionCode;
         }
 
         private void FinishWithError(string message)
@@ -147,9 +122,7 @@ namespace NeuroFlexVR
 
         private void StopWatchingUploads()
         {
-            FirebaseTelemetryUploader.UploadCompleted -= OnUploadCompleted;
-            FirebaseTelemetryUploader.SessionCodeAssigned -= OnSessionCodeAssigned;
-            FirebaseTelemetryUploader.InitializationFailed -= OnInitializationFailed;
+            AwsTelemetryUploader.UploadCompleted -= OnUploadCompleted;
             awaitingUploads = false;
             expectedUploads.Clear();
         }

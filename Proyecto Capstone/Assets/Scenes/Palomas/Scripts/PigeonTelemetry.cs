@@ -11,11 +11,42 @@ namespace NeuroFlexVR
     public static class NeuroFlexSession
     {
         public static string SessionId { get; private set; } = "s-" + Guid.NewGuid().ToString("N");
+        public static bool IsSessionLinked { get; private set; }
+        public static bool IsOfflineMode { get; private set; }
+        public static string LinkedAccountId { get; private set; }
+        public static string SessionToken { get; private set; }
+        public static bool ShouldPersistData => IsSessionLinked && !IsOfflineMode;
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        private static void Reset() { SessionId = "s-" + Guid.NewGuid().ToString("N"); }
+        private static void Reset()
+        {
+            SessionId = "s-" + Guid.NewGuid().ToString("N");
+            IsSessionLinked = false;
+            IsOfflineMode = false;
+            LinkedAccountId = null;
+            SessionToken = null;
+        }
+
         public static void SetSessionId(string id)
         {
             if (!string.IsNullOrEmpty(id)) SessionId = id;
+        }
+
+        public static void LinkSession(string sessionId, string accountId = null, string sessionToken = null)
+        {
+            if (!string.IsNullOrEmpty(sessionId)) SessionId = sessionId;
+            LinkedAccountId = string.IsNullOrWhiteSpace(accountId) ? null : accountId.Trim();
+            SessionToken = string.IsNullOrWhiteSpace(sessionToken) ? null : sessionToken.Trim();
+            IsSessionLinked = true;
+            IsOfflineMode = false;
+        }
+
+        public static void EnterOfflineMode()
+        {
+            IsOfflineMode = true;
+            IsSessionLinked = false;
+            LinkedAccountId = null;
+            SessionToken = null;
         }
     }
 

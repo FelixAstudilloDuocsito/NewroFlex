@@ -349,10 +349,19 @@ namespace NeuroFlexVR
 
         public static bool Save(PatientResult result)
         {
-            try { LoadPending(); }
-            catch (Exception ex) { Debug.LogError("[NeuroFlex] No se pudo leer el respaldo pendiente: " + ex.Message); }
             if (result == null)
                 throw new ArgumentNullException(nameof(result));
+            if (!NeuroFlexSession.ShouldPersistData)
+            {
+                NeuroFlexSessionProgress.Register(result);
+                LastSaveMessage = NeuroFlexSession.IsOfflineMode
+                    ? "Modo sin conexión: datos no guardados."
+                    : "Sesión no vinculada al dashboard: datos no guardados.";
+                SaveStateChanged?.Invoke();
+                return true;
+            }
+            try { LoadPending(); }
+            catch (Exception ex) { Debug.LogError("[NeuroFlex] No se pudo leer el respaldo pendiente: " + ex.Message); }
             if (string.IsNullOrEmpty(result.profileId))
             {
                 Pending.Add(result);

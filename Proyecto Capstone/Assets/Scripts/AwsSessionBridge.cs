@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Globalization;
+using System.Text;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 using UnityEngine.Networking;
@@ -35,6 +36,8 @@ namespace NeuroFlexVR
         [SerializeField] private float pollIntervalSeconds = 3.0f;
         [SerializeField] private bool autoLoadReceptionOnConfirm = true;
         [SerializeField] private string receptionSceneName = "Recepción";
+        [Tooltip("Permite generar la pre-sesión localmente si los endpoints AWS aún no están activos.")]
+        [SerializeField] private bool useLocalPreSessionFallback = true;
 
         [Header("Expiración de Sesión")]
         [Tooltip("Tiempo límite en segundos antes de que el código caduque.")]
@@ -88,40 +91,89 @@ namespace NeuroFlexVR
         }
 
         /// <summary>
-        /// Inicia el flujo: Autentica con Cognito y genera un código de pre-sesión con expiración.
+        /// Inicia el flujo: solicita una pre-sesión al backend AWS (sin credenciales Cognito en el visor)
+        /// y comienza el sondeo hasta que el dashboard confirme el código.
         /// </summary>
         public void StartPreSessionFlow()
         {
             if (pollCoroutine != null) StopCoroutine(pollCoroutine);
-            SetState(SessionHandshakeState.Authenticating, "Conectando con AWS Cognito...");
+            StartCoroutine(CreatePreSessionRoutine());
+        }
 
-            AwsAuthService.Instance.EnsureAuthenticated((success, message) =>
+        private IEnumerator CreatePreSessionRoutine()
+        {
+            SetState(SessionHandshakeState.Authenticating, "Creando pre-sesión...");
+
+            string fallbackSessionId = "s-" + Guid.NewGuid().ToString("N");
+            string fallbackCode = GenerateFriendlyCode();
+
+            string url = $"{apiBaseUrl.TrimEnd('/')}/pre-sessions";
+            string jsonBody = "{\"code_hint\":\"" + fallbackCode + "\"}";
+            byte[] bodyRaw = Encoding.UTF8.GetBytes(jsonBody);
+
+            bool createdOnServer = false;
+            string resolvedSessionId = fallbackSessionId;
+            string resolvedCode = fallbackCode;
+
+            using (var req = new UnityWebRequest(url, UnityWebRequest.kHttpVerbPOST))
             {
-                if (!success)
+                req.uploadHandler = new UploadHandlerRaw(bodyRaw);
+                req.downloadHandler = new DownloadHandlerBuffer();
+                req.SetRequestHeader("Content-Type", "application/json");
+                req.timeout = 5;
+
+                yield return req.SendWebRequest();
+
+                if (req.result == UnityWebRequest.Result.Success &&
+                    req.responseCode >= 200 && req.responseCode < 300)
                 {
-                    SetState(SessionHandshakeState.Error, "Error de autenticación AWS: " + message);
-                    return;
+                    try
+                    {
+                        var json = JObject.Parse(req.downloadHandler.text);
+                        string serverSessionId = (string)json["session_id"];
+                        string serverCode = (string)json["code"];
+                        if (!string.IsNullOrWhiteSpace(serverSessionId)) resolvedSessionId = serverSessionId;
+                        if (!string.IsNullOrWhiteSpace(serverCode)) resolvedCode = serverCode;
+                        createdOnServer = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.LogWarning("[NeuroFlex AWS] Respuesta de /pre-sessions no esperada: " + ex.Message);
+                    }
                 }
+                else if (!useLocalPreSessionFallback)
+                {
+                    string errorMsg = $"Error creando pre-sesión ({req.responseCode}): {req.error}";
+                    Debug.LogError("[NeuroFlex AWS] " + errorMsg);
+                    SetState(SessionHandshakeState.Error, errorMsg);
+                    yield break;
+                }
+                else
+                {
+                    Debug.LogWarning($"[NeuroFlex AWS] Endpoint /pre-sessions aún no disponible ({req.responseCode}). Usando código local mientras tanto.");
+                }
+            }
 
-                // Generar ID de sesión único y código de 4 letras y 4 números intercalados aleatoriamente
-                currentSessionId = "s-" + Guid.NewGuid().ToString("N");
-                currentPreSessionCode = GenerateFriendlyCode();
-                sessionExpirationTime = DateTime.UtcNow.AddSeconds(sessionExpirationSeconds);
-                NeuroFlexSession.SetSessionId(currentSessionId);
+            currentSessionId = resolvedSessionId;
+            currentPreSessionCode = resolvedCode;
+            sessionExpirationTime = DateTime.UtcNow.AddSeconds(sessionExpirationSeconds);
+            NeuroFlexSession.SetSessionId(currentSessionId);
 
-                SetState(SessionHandshakeState.WaitingForDashboard, "Esperando confirmación en dashboard celular...");
-                PreSessionCodeGenerated?.Invoke(currentSessionId, currentPreSessionCode);
+            string waitingMsg = createdOnServer
+                ? "Ingresa este código en el dashboard externo para iniciar."
+                : "Esperando confirmación en dashboard externo (modo local previo a AWS).";
 
-                Debug.Log($"[NeuroFlex AWS] Código generado: {currentPreSessionCode} (Expira en {sessionExpirationSeconds}s)");
+            SetState(SessionHandshakeState.WaitingForDashboard, waitingMsg);
+            PreSessionCodeGenerated?.Invoke(currentSessionId, currentPreSessionCode);
 
-                // Iniciar sondeo (polling) para verificar confirmación y vigilar la expiración
-                pollCoroutine = StartCoroutine(PollSessionConfirmationRoutine());
-            });
+            Debug.Log($"[NeuroFlex AWS] Código generado: {currentPreSessionCode} (Expira en {sessionExpirationSeconds}s)");
+
+            pollCoroutine = StartCoroutine(PollSessionConfirmationRoutine());
         }
 
         /// <summary>
-        /// Genera un código de 8 caracteres con exactamente 4 letras y 4 números colocados
-        /// de forma completamente aleatoria (ej: 5d34g1ab).
+        /// Genera un código de letras minúsculas y números con guiones entre grupos de caracteres
+        /// (ej: 5d34-g1ab).
         /// </summary>
         public static string GenerateFriendlyCode()
         {
@@ -131,7 +183,7 @@ namespace NeuroFlexVR
 
             char[] chars = new char[8];
 
-            // 4 letras aleatorias
+            // 4 letras minúsculas aleatorias
             for (int i = 0; i < 4; i++)
             {
                 chars[i] = letters[random.Next(letters.Length)];
@@ -152,7 +204,7 @@ namespace NeuroFlexVR
                 chars[j] = temp;
             }
 
-            return new string(chars);
+            return new string(chars, 0, 4) + "-" + new string(chars, 4, 4);
         }
 
         private IEnumerator PollSessionConfirmationRoutine()
@@ -175,12 +227,12 @@ namespace NeuroFlexVR
 
                 yield return new WaitForSecondsRealtime(pollIntervalSeconds);
 
-                // Consulta a la API de sesiones en AWS
-                string url = $"{apiBaseUrl}/sessions?session_id={UnityWebRequest.EscapeURL(currentSessionId)}&participante_id={UnityWebRequest.EscapeURL(currentParticipantId)}";
+                // Consulta estado de pre-sesión en AWS (sin credenciales Cognito en el visor)
+                string url = $"{apiBaseUrl.TrimEnd('/')}/pre-sessions/status?session_id={UnityWebRequest.EscapeURL(currentSessionId)}";
 
                 using (var req = UnityWebRequest.Get(url))
                 {
-                    req.SetRequestHeader("Authorization", "Bearer " + AwsAuthService.Instance.AccessToken);
+                    req.timeout = 5;
                     yield return req.SendWebRequest();
 
                     if (req.result == UnityWebRequest.Result.Success)
@@ -188,13 +240,28 @@ namespace NeuroFlexVR
                         try
                         {
                             var json = JObject.Parse(req.downloadHandler.text);
-                            var items = json["items"] as JArray;
-                            if (items != null && items.Count > 0)
+                            string status = ((string)json["status"] ?? "").Trim().ToUpperInvariant();
+                            JToken sessionItem = null;
+
+                            if (status == "CONFIRMED")
                             {
-                                // Sesión confirmada en AWS!
-                                var sessionItem = items[0];
+                                sessionItem = json;
+                            }
+                            else if (json["items"] is JArray items && items.Count > 0)
+                            {
+                                sessionItem = items[0];
+                            }
+
+                            if (sessionItem != null)
+                            {
                                 string participant = (string)sessionItem["participante_id"] ?? currentParticipantId;
-                                ConfirmSession(currentSessionId, participant);
+                                string accountId = (string)(sessionItem["linked_account_id"]
+                                    ?? sessionItem["especialista_id"]
+                                    ?? sessionItem["account_id"]
+                                    ?? sessionItem["user_id"]
+                                    ?? sessionItem["activated_by"]);
+                                string sessionToken = (string)sessionItem["session_token"];
+                                ConfirmSession(currentSessionId, participant, accountId, sessionToken);
                                 yield break;
                             }
                         }
@@ -208,30 +275,42 @@ namespace NeuroFlexVR
         }
 
         /// <summary>
-        /// Confirma la sesión y transiciona a la experiencia principal.
+        /// Confirma la sesión, la vincula a la cuenta del dashboard y transiciona a Recepción.
         /// </summary>
-        public void ConfirmSession(string sessionId, string participantId)
+        public void ConfirmSession(string sessionId, string participantId, string accountId = null, string sessionToken = null)
         {
             if (pollCoroutine != null) StopCoroutine(pollCoroutine);
 
             currentSessionId = sessionId;
-            currentParticipantId = string.IsNullOrWhiteSpace(participantId) ? "P001" : participantId;
+            currentParticipantId = string.IsNullOrWhiteSpace(participantId) ? "P001" : participantId.Trim();
 
-            NeuroFlexSession.SetSessionId(currentSessionId);
+            NeuroFlexSession.LinkSession(currentSessionId, accountId, sessionToken);
             PatientSession.Select(new PatientProfile
             {
                 id = currentParticipantId,
-                alias = "Paciente " + currentParticipantId,
-                age = 65
+                alias = currentParticipantId,
+                age = 0
             });
 
-            SetState(SessionHandshakeState.Confirmed, $"¡Sesión confirmada para participante {currentParticipantId}!");
+            SetState(SessionHandshakeState.Confirmed, $"¡Sesión confirmada para código {currentParticipantId}!");
             SessionConfirmed?.Invoke(currentSessionId, currentParticipantId);
 
             if (autoLoadReceptionOnConfirm)
             {
                 StartCoroutine(LoadReceptionRoutine());
             }
+        }
+
+        /// <summary>
+        /// Activa el modo sin conexión (sin guardar ni subir datos) y carga Recepción directamente.
+        /// </summary>
+        public void EnterOfflineModeAndLoadReception()
+        {
+            if (pollCoroutine != null) StopCoroutine(pollCoroutine);
+            NeuroFlexSession.EnterOfflineMode();
+            PatientSession.Select(null);
+            SetState(SessionHandshakeState.Idle, "Modo sin conexión activado.");
+            SceneManager.LoadScene(receptionSceneName);
         }
 
         private IEnumerator LoadReceptionRoutine()

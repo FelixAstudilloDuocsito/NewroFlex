@@ -18,10 +18,10 @@ namespace NeuroFlexVR
         private const string PrefUsername = "NeuroFlex.Aws.Username";
         private const string PrefPassword = "NeuroFlex.Aws.Password";
 
-        public const string DefaultClientId = "332crj9p27t5823jbcda9aqcho";
+        public const string DefaultClientId = "";
         public const string DefaultRegion = "us-east-1";
-        public const string DefaultUsername = "equipo.unity@neuroflex.test";
-        public const string DefaultPassword = "Neuroflex2024!";
+        public const string DefaultUsername = "";
+        public const string DefaultPassword = "";
 
         private static AwsAuthService instance;
         public static AwsAuthService Instance

@@ -37,6 +37,8 @@ namespace NeuroFlexVR
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
         private static void CreateInstance()
         {
+            // Activo por defecto en paralelo con AWS (respaldo de datos de prueba en Firebase).
+            if (PlayerPrefs.GetInt("NeuroFlex.UseFirebaseTelemetry", 1) != 1) return;
             if (instance != null) return;
             var gameObject = new GameObject("NeuroFlex Firebase Telemetry");
             instance = gameObject.AddComponent<FirebaseTelemetryUploader>();
@@ -189,7 +191,7 @@ namespace NeuroFlexVR
 
         private void Upload(PatientResult result, int attempt)
         {
-            if (result == null || string.IsNullOrEmpty(result.id)) return;
+            if (result == null || string.IsNullOrEmpty(result.id) || !NeuroFlexSession.ShouldPersistData) return;
             if (!ready)
             {
                 if (!waitingResults.Exists(item => item.id == result.id))
